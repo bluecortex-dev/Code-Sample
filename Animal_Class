@@ -1,0 +1,210 @@
+-- SERVICES --
+local ServerStorage = game:GetService("ServerStorage")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- MODULES --
+local ServerInfo = ServerStorage:WaitForChild("ServerInfo")
+local WorldsInfo = require(ServerInfo:WaitForChild("Worlds"))
+
+-- REMOTES --
+
+
+-- VARIABLES --
+local WorkspaceWorlds = game.Workspace:WaitForChild("Worlds")
+
+local Assets = ServerStorage:WaitForChild("Assets")
+local Eggs = Assets:WaitForChild("Eggs")
+local Worlds = ReplicatedStorage:WaitForChild("Worlds")
+local Animals = Assets:WaitForChild("Animals")
+local Monsters = ReplicatedStorage:WaitForChild("Monsters")
+
+
+-- CLASSES --
+local Classes = ServerStorage:WaitForChild("Classes")
+
+
+-- PRIVATE FUNCTIONS --
+
+-- Function to set all BaseParts in a model to the collision group
+local function addPartsToCollisionGroup(model: Model)
+	for _, descendant in ipairs(model:GetDescendants()) do
+		if descendant:IsA("BasePart") then
+			descendant.CollisionGroup = "Animal" -- Directly set the CollisionGroup property
+		end
+	end
+end
+
+--Get a random position from a part
+local function getRandomPositionOnPart(part, animal)
+	-- Get the part's size and CFrame
+	local size = part.Size
+	local cframe = part.CFrame
+
+	-- Generate random X and Z values within the local bounds
+	local randomX = math.random() * size.X - size.X / 2
+	local randomZ = math.random() * size.Z - size.Z / 2
+
+	-- Convert the local position to world space
+	local localPosition = Vector3.new(randomX, animal.PrimaryPart.Position.Y, randomZ)
+	local worldPosition = cframe:PointToWorldSpace(localPosition)
+
+	return worldPosition
+end
+
+
+
+----------------------------------------------------------------------
+----------------------------------------------------------------------
+
+--METATABLE--
+local Animal = {}
+Animal.__index = Animal
+
+
+-- PUBLIC FUNCTIONS --
+
+-- Constructor function
+function Animal.Spawn(InfoFolder: Folder, SpawnPart: Part, World: Object, Area: Object)
+	
+	-- Verify
+	if Area.CURRENT_ANIMALS[SpawnPart.Parent.Parent.Name][SpawnPart.Name] ~= false then warn("Animal Already Occupying Spawn") return end
+	if not (Area.CURRENT_ANIMALS and WorkspaceWorlds:FindFirstChild(World.NAME):FindFirstChild("Areas"):FindFirstChild(Area.NAME)) then warn("Spawned Animal Not Valid") return end
+	
+	
+	local self = setmetatable({}, Animal)
+	
+	-- CONSTANTS --
+	self.MODEL = InfoFolder:FindFirstChildWhichIsA("Model"):Clone() :: Model
+	self.HUMANOID = self.MODEL:FindFirstChildWhichIsA("Humanoid")
+	self.HIGHLIGHT = InfoFolder:FindFirstChildWhichIsA("Highlight"):Clone()
+	self.INFO = require(InfoFolder:FindFirstChild("Info"))
+	self.SPAWN_PLATFORM = SpawnPart.Parent.Parent
+	self.CURRENCY = self.INFO.Currency
+	self.REWARD = self.INFO.Reward
+	self.MAX_HEALTH = self.INFO.MaxHealth
+	self.AREA_BASEPLATE = WorkspaceWorlds:FindFirstChild(World.NAME):FindFirstChild("Areas"):FindFirstChild(Area.NAME).PrimaryPart
+	self.MOVEMENT_THREAD = nil
+	self.ATTACKING_PLAYERS = {}
+	
+	-- ANIMATIONS --
+	--[[
+	local AnimationController = Instance.new("AnimationController")
+	AnimationController.Parent = self.MODEL
+	local Animator = Instance.new("Animator")
+	Animator.Parent = AnimationController
+	self.ANIMATOR = Animator
+	]]
+	
+	local IdleAnim = Instance.new("Animation")
+	IdleAnim.AnimationId = self.INFO.IdleAnim
+	IdleAnim.Name = "IdleAnim"
+	IdleAnim.Parent = self.HUMANOID
+	
+	local WalkAnim = Instance.new("Animation")
+	WalkAnim.AnimationId = self.INFO.WalkAnim
+	WalkAnim.Name = "WalkAnim"
+	WalkAnim.Parent = self.HUMANOID
+	
+	-- Properties --
+	self.IsMoving = false
+	self.IsUnderAttack = false
+	
+	
+	-- RUN TIME --
+	
+	-- Initialize Attributes For Displaying Info
+	self.MODEL:SetAttribute("Health", self.MAX_HEALTH)
+	
+	-- Make Highlight Invisible
+	self.HIGHLIGHT.Parent = self.MODEL
+	self.HIGHLIGHT.FillTransparency = 1
+	self.HIGHLIGHT.OutlineTransparency = 1
+	
+	-- Spawn Animal
+	addPartsToCollisionGroup(self.MODEL)
+	Area.CURRENT_ANIMALS[SpawnPart.Parent.Parent.Name][SpawnPart.Name] = self
+	self.MODEL:PivotTo(SpawnPart.CFrame * CFrame.new(0, self.HUMANOID.HipHeight, 0))
+	self.MODEL.Parent = SpawnPart.Parent.Parent:FindFirstChild("CurrentAnimals")
+	
+	-- Play Idle Animation and Initialize Animation Tracks
+	self.WALK_ANIM_TRACK = self.HUMANOID:LoadAnimation(WalkAnim)
+	self.IDLE_ANIM_TRACK = self.HUMANOID:LoadAnimation(IdleAnim)
+	self.IDLE_ANIM_TRACK:Play()
+	
+	-- Animal Movement
+	
+	
+	
+	return self
+	
+end
+
+
+-- Start Movement
+function Animal:StartMovement(Position: Vector3)
+	
+	if self.IsMoving == true then warn("Animal: " .. self.MODEL.Name .. " Is Already Moving") return end
+	
+	self.IsMoving = true
+	
+	self.IDLE_ANIM_TRACK:Stop()
+	self.WALK_ANIM_TRACK:Play()
+	
+	
+	self.HUMANOID:MoveTo(Position)
+	
+	local reached = self.HUMANOID.MoveToFinished:Wait()
+	--if not reached then
+	--	warn("Animal: " .. self.MODEL.Name .. " Didn't Reach the Target Position")
+	--end
+	
+	
+	self.IsMoving = false
+	
+	self.WALK_ANIM_TRACK:Stop()
+	self.IDLE_ANIM_TRACK:Play()
+	
+end
+
+-- Stop Movement
+function Animal:StopMovement()
+	
+	
+	
+end
+
+-- Animal Dead
+function Animal:Dead()
+	
+end
+
+-- Animal Roaming Baseplate
+function Animal:Roaming(TimeSpacing: number)
+	
+	if TimeSpacing <= 0 then warn("Animal Cannot Roam") return end
+	
+	
+	self.MOVEMENT_THREAD = task.spawn(function()
+		
+		while task.wait(math.random()*((TimeSpacing*2) - (TimeSpacing/2) + (TimeSpacing/2))) do
+			
+			if not self.MODEL then continue end
+			if not self.MODEL.PrimaryPart then continue end
+			
+			--[[
+			self:StartMovement(Vector3.new(
+				math.random(math.ceil(self.SPAWN_PLATFORM.CFrame.Position.X - self.SPAWN_PLATFORM.Size.X/2), math.floor(self.SPAWN_PLATFORM.CFrame.Position.X + self.SPAWN_PLATFORM.Size.X/2)),
+				self.MODEL.PrimaryPart.CFrame.Position.Y,
+				math.random(math.ceil(self.SPAWN_PLATFORM.CFrame.Position.Z - self.SPAWN_PLATFORM.Size.Z/2), math.floor(self.SPAWN_PLATFORM.CFrame.Position.Z + self.SPAWN_PLATFORM.Size.Z/2))
+			))
+			]]
+			
+			self:StartMovement(getRandomPositionOnPart(self.SPAWN_PLATFORM, self.MODEL))
+		end
+		
+	end)
+	
+end
+
+
+return Animal
